@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="110" viewBox="0 0 560 110" font-family="-apple-system, Segoe UI, Roboto, sans-serif">
+<defs><marker id="ar" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#333"/></marker></defs>
+<rect width="560" height="110" fill="white"/>
+<text x="40" y="60" font-size="18" text-anchor="middle">key k</text>
+<line x1="80" y1="55" x2="190" y2="55" stroke="#333" stroke-width="2" marker-end="url(#ar)"/>
+<rect x="195" y="15" width="170" height="80" rx="10" fill="#cfe3ff" stroke="#4a7fd4" stroke-width="2"/>
+<text x="280" y="50" font-size="18" text-anchor="middle">memory S</text>
+<text x="280" y="75" font-size="14" text-anchor="middle" fill="#555">(D_k × D_v table)</text>
+<line x1="370" y1="55" x2="470" y2="55" stroke="#333" stroke-width="2" marker-end="url(#ar)"/>
+<text x="515" y="60" font-size="18" text-anchor="middle">guess v̂</text>
+</svg>

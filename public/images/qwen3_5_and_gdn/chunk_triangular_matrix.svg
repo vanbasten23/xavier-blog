@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="458" height="164" viewBox="0 0 458 164" font-family="-apple-system, Segoe UI, Roboto, sans-serif">
+<rect width="458" height="164" fill="white"/>
+<rect x="28" y="10" width="46" height="34" rx="3" fill="#cfe3ff"/>
+<text x="51.0" y="32.0" font-size="14" text-anchor="middle" fill="#222">1</text>
+<text x="99.0" y="32.0" font-size="14" text-anchor="middle" fill="#bbb">0</text>
+<text x="147.0" y="32.0" font-size="14" text-anchor="middle" fill="#bbb">0</text>
+<text x="195.0" y="32.0" font-size="14" text-anchor="middle" fill="#bbb">0</text>
+<rect x="28" y="46" width="46" height="34" rx="3" fill="#ffd9a8"/>
+<text x="51.0" y="68.0" font-size="14" text-anchor="middle" fill="#222">l₂₁</text>
+<rect x="76" y="46" width="46" height="34" rx="3" fill="#cfe3ff"/>
+<text x="99.0" y="68.0" font-size="14" text-anchor="middle" fill="#222">1</text>
+<text x="147.0" y="68.0" font-size="14" text-anchor="middle" fill="#bbb">0</text>
+<text x="195.0" y="68.0" font-size="14" text-anchor="middle" fill="#bbb">0</text>
+<rect x="28" y="82" width="46" height="34" rx="3" fill="#ffd9a8"/>
+<text x="51.0" y="104.0" font-size="14" text-anchor="middle" fill="#222">l₃₁</text>
+<rect x="76" y="82" width="46" height="34" rx="3" fill="#ffd9a8"/>
+<text x="99.0" y="104.0" font-size="14" text-anchor="middle" fill="#222">l₃₂</text>
+<rect x="124" y="82" width="46" height="34" rx="3" fill="#cfe3ff"/>
+<text x="147.0" y="104.0" font-size="14" text-anchor="middle" fill="#222">1</text>
+<text x="195.0" y="104.0" font-size="14" text-anchor="middle" fill="#bbb">0</text>
+<rect x="28" y="118" width="46" height="34" rx="3" fill="#ffd9a8"/>
+<text x="51.0" y="140.0" font-size="14" text-anchor="middle" fill="#222">l₄₁</text>
+<rect x="76" y="118" width="46" height="34" rx="3" fill="#ffd9a8"/>
+<text x="99.0" y="140.0" font-size="14" text-anchor="middle" fill="#222">l₄₂</text>
+<rect x="124" y="118" width="46" height="34" rx="3" fill="#ffd9a8"/>
+<text x="147.0" y="140.0" font-size="14" text-anchor="middle" fill="#222">l₄₃</text>
+<rect x="172" y="118" width="46" height="34" rx="3" fill="#cfe3ff"/>
+<text x="195.0" y="140.0" font-size="14" text-anchor="middle" fill="#222">1</text>
+<line x1="20" y1="8" x2="20" y2="154" stroke="#333" stroke-width="2"/>
+<line x1="226" y1="8" x2="226" y2="154" stroke="#333" stroke-width="2"/>
+<text x="248" y="86" font-size="20" text-anchor="middle">×</text>
+<rect x="278" y="10" width="46" height="34" rx="3" fill="#e7f3df"/>
+<text x="301.0" y="32.0" font-size="14" text-anchor="middle" fill="#222">δ₁</text>
+<rect x="278" y="46" width="46" height="34" rx="3" fill="#e7f3df"/>
+<text x="301.0" y="68.0" font-size="14" text-anchor="middle" fill="#222">δ₂</text>
+<rect x="278" y="82" width="46" height="34" rx="3" fill="#e7f3df"/>
+<text x="301.0" y="104.0" font-size="14" text-anchor="middle" fill="#222">δ₃</text>
+<rect x="278" y="118" width="46" height="34" rx="3" fill="#e7f3df"/>
+<text x="301.0" y="140.0" font-size="14" text-anchor="middle" fill="#222">δ₄</text>
+<line x1="270" y1="8" x2="270" y2="154" stroke="#333" stroke-width="2"/>
+<line x1="332" y1="8" x2="332" y2="154" stroke="#333" stroke-width="2"/>
+<text x="354" y="86" font-size="20" text-anchor="middle">=</text>
+<rect x="384" y="10" width="46" height="34" rx="3" fill="#e7f3df"/>
+<text x="407.0" y="32.0" font-size="14" text-anchor="middle" fill="#222">r₁</text>
+<rect x="384" y="46" width="46" height="34" rx="3" fill="#e7f3df"/>
+<text x="407.0" y="68.0" font-size="14" text-anchor="middle" fill="#222">r₂</text>
+<rect x="384" y="82" width="46" height="34" rx="3" fill="#e7f3df"/>
+<text x="407.0" y="104.0" font-size="14" text-anchor="middle" fill="#222">r₃</text>
+<rect x="384" y="118" width="46" height="34" rx="3" fill="#e7f3df"/>
+<text x="407.0" y="140.0" font-size="14" text-anchor="middle" fill="#222">r₄</text>
+<line x1="376" y1="8" x2="376" y2="154" stroke="#333" stroke-width="2"/>
+<line x1="438" y1="8" x2="438" y2="154" stroke="#333" stroke-width="2"/>
+</svg>

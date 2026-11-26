@@ -478,6 +478,204 @@ Key idea:
 
 ### 1. The math
 
+This section explains the math behind `torch_chunk_gated_delta_rule` in Qwen 3.5. It covers one head and one chunk at a time, because the batch and head dimensions are just extra copies of the same thing.
+
+#### 1.1 The slow version: one token at a time
+
+Think of $S$ (shape $D\_k \times D\_v$) as a **lookup table**. If you feed in a key $k$, it gives back a guessed value $S^\top k=\hat v$.
+
+<figure style="text-align:center;margin:20px 0">
+<img src="/images/qwen3_5_and_gdn/chunk_memory_lookup.svg" width="560" />
+<figcaption style="color:#666;font-size:0.9em">The memory turns a key into a guessed value.</figcaption>
+</figure>
+
+For each token $t$, the model has $q\_t, k\_t, v\_t$, a **decay** $\alpha\_t = e^{g\_t} \in (0,1]$, and a **write strength** $\beta\_t \in (0,1)$. It runs 5 steps:
+
+| Step | Math | In plain English |
+|---|---|---|
+| 1. Forget | $\widetilde S\_t = \alpha\_t S\_{t-1}$ | Shrink the old memory a little. |
+| 2. Guess | $\hat v\_t = \widetilde S\_t^\top k\_t$ | Ask the memory what it thinks the value for $k\_t$ is. |
+| 3. Error | $\delta\_t = \beta\_t (v\_t - \hat v\_t)$ | How wrong was the guess? Keep a fraction $\beta\_t$ of the error. |
+| 4. Write | $S\_t = \widetilde S\_t + k\_t \delta\_t^\top$ | Fix the memory so that next time $k\_t$ gives a better answer. |
+| 5. Read | $o\_t = S\_t^\top q\_t$ | Look up the query in the *updated* memory. That's the output. |
+
+<div style="background:#f1f8ee;border-left:5px solid #5a9e4b;border-radius:8px;padding:12px 16px;margin:16px 0">The one thing to remember is that <b>$\delta_t$ is the thing we write</b>. It's not $v_t$, it's the <i>correction</i>: what the memory should say minus what it already says. Everything below is about computing all the $\delta$'s in a chunk at once.</div>
+
+#### 1.2 Why the loop is slow
+
+<figure style="text-align:center;margin:20px 0">
+<img src="/images/qwen3_5_and_gdn/chunk_loop_vs_chunks.svg" width="700" />
+<figcaption style="color:#666;font-size:0.9em">Same final answer. Far fewer sequential steps. With chunk size 64, a 4096-token prompt takes 64 steps instead of 4096.</figcaption>
+</figure>
+
+The question is **how to do 64 tokens' worth of the 5 steps without a loop**. It takes two ideas.
+
+#### 1.3 Idea 1: "unroll" the memory
+
+Let's say the memory going into the chunk is $S\_{\text{in}}$. To keep the numbers simple, assume every token has decay $\alpha = 0.5$. After 3 tokens, the memory is:
+
+$$
+S\_3 = \underbrace{0.5^3\\\, S\_{\text{in}}}\_{\text{old memory, shrunk 3 times}} + \underbrace{0.5^2\\\, k\_1\delta\_1^\top}\_{\text{token 1's write, shrunk 2 times}} + \underbrace{0.5\\\, k\_2\delta\_2^\top}\_{\text{token 2's write, shrunk once}} + \underbrace{k\_3\delta\_3^\top}\_{\text{token 3's write, fresh}}
+$$
+
+<figure style="text-align:center;margin:20px 0">
+<img src="/images/qwen3_5_and_gdn/chunk_fading_writes.svg" width="520" />
+</figure>
+
+In general the decay differs per token, so we add up the logs. Let
+
+$$G\_i = g\_1 + g\_2 + \dots + g\_i \qquad (\text{code: } \texttt{cum\\\_decay})$$
+
+Then:
+
+- $e^{G\_i}$ is how much the old memory $S\_{\text{in}}$ has faded by token $i$. In the example that's $0.5^i$.
+- $d\_{ij} = e^{G\_i - G\_j}$ is how much token $j$'s write has faded by token $i$. In the example that's $0.5^{i-j}$. (Code: `pairwise_decay`, with the upper triangle set to 0 because future tokens can't affect the past.)
+
+$$
+\boxed{S\_i = e^{G\_i} S\_{\text{in}} + \sum\_{j \le i} d\_{ij}\\\, k\_j \delta\_j^\top}
+$$
+
+<div style="background:#f1f8ee;border-left:5px solid #5a9e4b;border-radius:8px;padding:12px 16px;margin:16px 0"><b>Memory at token $i$</b> = faded old memory + the sum of faded writes from this chunk.<br/>
+This is great because nothing in it is a loop anymore. There's one problem: <b>we don't know the $\delta$'s yet.</b></div>
+
+#### 1.4 Idea 2: the δ's are a lower-triangular system
+
+Recall $\delta\_i = \beta\_i (v\_i - \widetilde S\_i^\top k\_i)$, where $\widetilde S\_i$ is the memory *just before* token $i$ writes. That's the same formula with $j \lt i$ instead of $j \le i$:
+
+$$\widetilde S\_i = e^{G\_i} S\_{\text{in}} + \sum\_{j \lt i} d\_{ij}\\\, k\_j \delta\_j^\top$$
+
+Plug it in:
+
+$$
+\delta\_i \\\;=\\\; \underbrace{\beta\_i v\_i}\_{\text{what I want}}
+\\\;-\\\; \underbrace{\beta\_i e^{G\_i} S\_{\text{in}}^\top k\_i}\_{\text{what the old memory already says}}
+\\\;-\\\; \sum\_{j \lt i} \underbrace{\beta\_i\\\, d\_{ij}\\\, (k\_i^\top k\_j)}\_{l\_{ij}}\\\, \delta\_j
+$$
+
+<div style="background:#f1f8ee;border-left:5px solid #5a9e4b;border-radius:8px;padding:12px 16px;margin:16px 0">In words: <b>my correction</b> = what I want − what the old memory already says − what the <b>earlier tokens in this chunk</b> already wrote.<br/>
+$l_{ij}$ measures <b>how much token $j$'s write gets in token $i$'s way</b>. It's large if their keys point the same direction ($k_i^\top k_j$ big) and token $j$ was recent ($d_{ij}$ near 1).</div>
+
+Call the first two terms $r\_i$ (they're known) (So, $R = BV - Z S_{\text{in}}$). For a chunk of 3 tokens:
+
+$$
+\begin{aligned}
+\delta\_1 &= r\_1 \\\\
+\delta\_2 &= r\_2 - l\_{21}\delta\_1 \\\\
+\delta\_3 &= r\_3 - l\_{31}\delta\_1 - l\_{32}\delta\_2
+\end{aligned}
+$$
+
+Solve from the top down: $\delta\_1$ first, then $\delta\_2$ (which needs $\delta\_1$), then $\delta\_3$. That's called **forward substitution**. Move the $\delta$'s to the left and write it as a matrix:
+
+<figure style="text-align:center;margin:20px 0">
+<img src="/images/qwen3_5_and_gdn/chunk_triangular_matrix.svg" width="458" />
+</figure>
+
+<p style="text-align:center;color:#666;font-size:.9em">Shown with chunk size 4. Blue = identity $I$, orange = $L$ (strictly lower triangular), grey = 0 (a token is never affected by future tokens).</p>
+
+$$\boxed{(I + L)\\\,\Delta = R = BV - ZS_{\text{in}}}$$
+
+Here $\Delta$ stacks the $\delta\_i^\top$ as rows ($C \times D\_v$). Solving a lower-triangular system is exactly what `torch.linalg.solve_triangular(..., upper=False, unitriangular=True)` does. `unitriangular=True` means "assume the diagonal is 1", which is the $I$.
+
+
+#### 1.5 The bonus trick: split off the part that needs memory
+
+Multiply both sides by $(I+L)^{-1}$:
+
+$$
+\Delta = \underbrace{(I+L)^{-1} BV}\_{U} \\\;-\\\; \underbrace{(I+L)^{-1} Z}\_{W}\\\; S\_{\text{in}}
+\qquad\Longrightarrow\qquad
+\boxed{\Delta = U - W S\_{\text{in}}}
+$$
+
+Now look at what $L$, $B$, $V$, $Z$ depend on: only this chunk's own $k, v, \beta, g$. **None of them depend on $S\_{\text{in}}$.**
+
+<div style="background:#f1f8ee;border-left:5px solid #5a9e4b;border-radius:8px;padding:12px 16px;margin:16px 0">So $U$ and $W$ can be computed <b>for all chunks at the same time, before the loop</b>. The expensive triangular solve happens once, in parallel. The sequential loop only has to compute $\Delta = U - W S_{\text{in}}$, which is a single matrix multiply.</div>
+
+<figure style="text-align:center;margin:20px 0">
+<img src="/images/qwen3_5_and_gdn/chunk_two_phases.svg" width="720" />
+<figcaption style="color:#666;font-size:0.9em">Steps C–E of the code are Phase 1. Step H (the <code>for i in range(num_chunks)</code> loop) is Phase 2.</figcaption>
+</figure>
+
+<div style="background:#fff6e6;border-left:5px solid #e0a030;border-radius:8px;padding:12px 16px;margin:16px 0">
+<code>new_values = solve_triangular(ut_system, v_beta)</code> → $U = (I+L)^{-1} BV$<br/>
+<code>k_cumdecay = solve_triangular(ut_system, decayed_k_beta)</code> → $W = (I+L)^{-1} Z$<br/>
+<code>v_new = new_values[:,:,i] - k_cumdecay[:,:,i] @ last_recurrent_state</code> → $\Delta = U - W S_{\text{in}}$
+</div>
+
+#### 1.6 Outputs of the chunk
+
+The output is $o\_i = S\_i^\top q\_i$. Plug in the unrolled memory from section 1.3. This uses $j \le i$ because a token reads *after* its own write:
+
+$$
+o\_i = \underbrace{e^{G\_i}\\\, S\_{\text{in}}^\top q\_i}\_{\text{read the old memory}}
+\\\;+\\\; \underbrace{\sum\_{j \le i} d\_{ij}\\\,(q\_i^\top k\_j)\\\, \delta\_j}\_{\text{read this chunk's fresh writes}}
+$$
+
+Stack all tokens as rows and it becomes two matrix multiplies:
+
+$$
+\boxed{O = Q\_{\text{scaled}}\\\, S\_{\text{in}} + A\\\,\Delta}
+\qquad
+(Q\_{\text{scaled}})\_i = e^{G\_i} q\_i^\top,\quad
+A\_{ij} = \begin{cases} (q\_i^\top k\_j)\\\, d\_{ij} & j \le i \\\\ 0 & j \gt i \end{cases}
+$$
+
+$A$ is like a causal attention matrix, minus the softmax, plus decay. It's lower triangular *including* the diagonal.
+
+<div style="background:#fff6e6;border-left:5px solid #e0a030;border-radius:8px;padding:12px 16px;margin:16px 0">
+<code>query = query * cum_decay.exp()</code> → $Q_{\text{scaled}}$<br/>
+<code>intra_chunk_attn = (query @ key.T) * pairwise_decay</code> → $A$ (computed before $Q$ is scaled)<br/>
+<code>core_attn_out = query @ S + intra_chunk_attn @ v_new</code> → $O = Q_{\text{scaled}} S_{\text{in}} + A\Delta$
+</div>
+
+#### 1.7 Memory to hand to the next chunk
+
+This is the unrolled formula from section 1.3 at the last token $C$ of the chunk:
+
+$$
+S\_{\text{out}} = e^{G\_C} S\_{\text{in}} + \sum\_{j=1}^{C} e^{G\_C - G\_j}\\\, k\_j \delta\_j^\top
+\\\;=\\\; \boxed{e^{G\_C} S\_{\text{in}} + K\_{\text{scaled}}^\top \Delta}
+\qquad (K\_{\text{scaled}})\_j = e^{G\_C - G\_j} k\_j^\top
+$$
+
+<div style="background:#fff6e6;border-left:5px solid #e0a030;border-radius:8px;padding:12px 16px;margin:16px 0">
+<code>chunk_decay = cum_decay[..., -1].exp()</code> → $e^{G_C}$<br/>
+<code>key = key * (cum_decay[..., -1:] - cum_decay).exp()</code> → $K_{\text{scaled}}$<br/>
+<code>S = S * chunk_decay + key.T @ v_new</code> → $S_{\text{out}}$
+</div>
+
+#### 1.8 The whole algorithm on one screen
+
+```
+For every chunk, IN PARALLEL (doesn't need memory):
+    G      = cumsum(g)                              # how much decay so far
+    d_ij   = exp(G_i - G_j) for j ≤ i, else 0       # fading between tokens
+    L_ij   = β_i (k_i·k_j) d_ij   for j < i         # "token j gets in token i's way"
+    A_ij   = (q_i·k_j) d_ij       for j ≤ i         # causal attention-ish matrix
+    U      = solve (I+L) U = β·V                    # corrections if memory were empty
+    W      = solve (I+L) W = β·e^G·K                # how the memory changes the corrections
+
+S = initial_state (or zeros)
+For each chunk, IN ORDER:
+    Δ   = U - W @ S                                 # the real corrections δ
+    O   = (e^G · Q) @ S + A @ Δ                     # outputs: old memory + fresh writes
+    S   = e^{G_C} · S + (e^{G_C - G} · K)ᵀ @ Δ      # memory for the next chunk
+```
+
+| Math | Code variable | Shape (one head, one chunk) | Meaning |
+|---|---|---|---|
+| $G\_i$ | `cum_decay` | $C$ | total log-decay up to token $i$ |
+| $d\_{ij}$ | `pairwise_decay` | $C\times C$ | how much $j$'s write faded by $i$ |
+| $BV$ | `v_beta` | $C\times D\_v$ | rows $\beta\_i v\_i$ |
+| $L$ | `ut_system` | $C\times C$ | overlap between writes (only the strictly lower part is used) |
+| $A$ | `intra_chunk_attn` | $C\times C$ | causal $q$–$k$ scores with decay |
+| $Z$ | `decayed_k_beta` | $C\times D\_k$ | rows $\beta\_i e^{G\_i} k\_i$ |
+| $U$ | `new_values` | $C\times D\_v$ | corrections, ignoring the old memory |
+| $W$ | `k_cumdecay` | $C\times D\_k$ | how the old memory adjusts the corrections |
+| $\Delta$ | `v_new` | $C\times D\_v$ | the real corrections $\delta\_i$ (what gets written) |
+| $S\_{\text{in}}, S\_{\text{out}}$ | `last_recurrent_state` | $D\_k\times D\_v$ | the memory |
+
 
 
 ### The code.
@@ -761,6 +959,162 @@ torch.linalg.solve_triangular(
 
 The routing and expert computation. [Code](https://github.com/huggingface/transformers/blob/109a7d19bf667168837f32929e00b791e195d14d/src/transformers/models/qwen3_5_moe/modeling_qwen3_5_moe.py#L832-L912)
 
+```
+Symbol	Meaning
+M       Number of tokens, with batch and sequence flattened
+H       Hidden dimension
+E       Total number of routed experts
+top-k   Number of selected experts per token
+I       Intermediate dimension of each expert
+Ne      Number of tokens assigned to the current expert
+```
+
+```
+class Qwen3_5MoeExperts(nn.Module):
+    """Collection of expert weights stored as 3D tensors."""
+
+    def __init__(self, config):
+        ...
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,  # [M, H]
+        top_k_index: torch.Tensor,  # [M, top_k]
+        top_k_weights: torch.Tensor,  # [M, top_k]
+    ) -> torch.Tensor:
+        final_hidden_states = torch.zeros_like(hidden_states)  # [M, H]
+        with torch.no_grad():
+            # top_k_index: [M, top_k]
+            expert_mask = torch.nn.functional.one_hot(top_k_index, num_classes=self.num_experts + 1)
+            # expert_mask: [M, top_k, E+1]
+            # Here in `expert_mask[t]` (shape: [top_k, E+1]),
+            # every row contains exactly one nonzero.
+            expert_mask = expert_mask.permute(2, 1, 0) # [E+1, top_k, M]
+            # expert_mask[e]  # [K, M] tell us which tokens selected expert `e`,
+            # and in which `top-K` slot.
+            expert_hit = torch.greater(expert_mask.sum(dim=(-1, -2)), 0).nonzero()
+            # `expert_mask.sum(dim=(-1, -2))` can be `[2, 1, 2, 1, 0]`, meaning 
+            # Expert 0 was selected twice, Expert 1 was selected once...
+            # `expert_hit` will then be `[[0], [1], [2], [3]]`
+            # Why do this? So the function skips experts that no token selected.
+
+        for expert_idx in expert_hit:
+            expert_idx = expert_idx[0]
+            if expert_idx == self.num_experts: # Skips the sentinel ID E, which is not a real expert.
+                continue
+            # expert_mask[expert_idx]  # [top_k, M]
+            top_k_pos, token_idx = torch.where(expert_mask[expert_idx])
+            # top_k_pos: [Ne], token_idx: [Ne]
+            current_state = hidden_states[token_idx]  # [Ne, H]
+            gate, up = nn.functional.linear(current_state, self.gate_up_proj[expert_idx]).chunk(2, dim=-1)
+            current_hidden_states = self.act_fn(gate) * up  # [Ne, I]
+            current_hidden_states = nn.functional.linear(current_hidden_states, self.down_proj[expert_idx])  # [Ne, H]
+            current_hidden_states = current_hidden_states * top_k_weights[token_idx, top_k_pos, None]
+            # pytorch's index_add_(dim, index, source,)
+            final_hidden_states.index_add_(0, token_idx, current_hidden_states.to(final_hidden_states.dtype))
+
+        return final_hidden_states
+```
+
 ## Qwen3_5MoeTextModel.forward
 
 The layer loop, masks, cache management. [Code](https://github.com/huggingface/transformers/blob/109a7d19bf667168837f32929e00b791e195d14d/src/transformers/models/qwen3_5_moe/modeling_qwen3_5_moe.py#L1310-L1380)
+
+| Symbol  | Meaning                                      |
+|---------|----------------------------------------------|
+| `B`     | Batch size                                   |
+| `T`     | Number of tokens in the current forward call |
+| `H`     | Hidden dimension                             |
+| `L`     | Number of decoder layers                     |
+| `V`     | Vocabulary size                              |
+| `Tpast` | Number of previously processed tokens        |
+| `Drope` | Rotary embedding dimension                   |
+
+```
+class Qwen3_5MoeTextModel(Qwen3_5MoePreTrainedModel):
+    config: Qwen3_5MoeTextConfig
+
+    def __init__(self, config: Qwen3_5MoeTextConfig):
+        ...
+
+    @merge_with_config_defaults
+    @capture_outputs
+    @auto_docstring
+    def forward(
+        self,
+        input_ids: torch.LongTensor | None = None,
+        attention_mask: torch.Tensor | None = None,
+        position_ids: torch.LongTensor | None = None,
+        past_key_values: Cache | None = None,
+        inputs_embeds: torch.Tensor | None = None,
+        use_cache: bool | None = None,
+        **kwargs: Unpack[TransformersKwargs],
+    ) -> MoeModelOutputWithPast:
+        if (input_ids is None) ^ (inputs_embeds is not None):
+            raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
+
+        # For multimodal inference, the caller may already have constructed
+        # inputs_embeds containing text and visual representations. If so,
+        # this lookup is skipped.
+        if inputs_embeds is None:
+            # self.embed_tokens.weight  # [V, H]
+            # input_ids: [B, T]
+            inputs_embeds = self.embed_tokens(input_ids)  # [B, T, H]
+
+        # This is especially important for decode:
+        # - Full-attention layers cache historical keys and values.
+        # - Gated DeltaNet layers cache recurrent states and convolution states.
+        if use_cache and past_key_values is None:
+            past_key_values = DynamicCache(config=self.config)
+
+        # the hard coded `4` is for text, temporal, height and width.
+        if position_ids is None:
+            past_seen_tokens = past_key_values.get_seq_length() if past_key_values is not None else 0
+            position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_seen_tokens
+            position_ids = position_ids.view(1, 1, -1).expand(4, inputs_embeds.shape[0], -1)  # [4, B, T]
+        elif position_ids.ndim == 2:
+            position_ids = position_ids[None, ...].expand(4, position_ids.shape[0], -1)  # [4, B, T]
+
+        if position_ids.ndim == 3 and position_ids.shape[0] == 4:
+            text_position_ids = position_ids[0]
+            position_ids = position_ids[1:]
+        else:
+            text_position_ids = None
+
+        if not isinstance(causal_mask_mapping := attention_mask, dict):
+            # Prepare mask arguments
+            mask_kwargs = {
+                "config": self.config,
+                "inputs_embeds": inputs_embeds,
+                "attention_mask": attention_mask,
+                "past_key_values": past_key_values,
+                "position_ids": text_position_ids,
+            }
+            # Create the masks
+            causal_mask_mapping = {
+                "full_attention": create_causal_mask(**mask_kwargs),
+                "linear_attention": create_recurrent_attention_mask(**mask_kwargs),
+            }
+
+        hidden_states = inputs_embeds
+        position_embeddings = self.rotary_emb(hidden_states, position_ids)
+        # Conceptually, position_embeddings has (cos, sin)
+
+        for i, decoder_layer in enumerate(self.layers[: self.config.num_hidden_layers]):
+            hidden_states = decoder_layer(
+                hidden_states,
+                position_embeddings=position_embeddings,
+                attention_mask=causal_mask_mapping[self.config.layer_types[i]],
+                position_ids=text_position_ids,
+                past_key_values=past_key_values,
+                use_cache=use_cache,
+                **kwargs,
+            )
+
+        hidden_states = self.norm(hidden_states)
+
+        return MoeModelOutputWithPast(
+            last_hidden_state=hidden_states, # Final token representations, shape [B,T,H]
+            past_key_values=past_key_values, # Cache containing the updated per-layer state, if caching is enabled
+        )
+```

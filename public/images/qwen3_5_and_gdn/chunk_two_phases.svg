@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="230" viewBox="0 0 720 230" font-family="-apple-system, Segoe UI, Roboto, sans-serif">
+<defs><marker id="ar" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#333"/></marker></defs>
+<rect width="720" height="230" fill="white"/>
+<text x="130" y="22" font-size="15" font-weight="bold" text-anchor="middle">Phase 1: all chunks in parallel</text>
+<text x="130" y="40" font-size="12" text-anchor="middle" fill="#666">(no memory needed)</text>
+<g font-size="12" text-anchor="middle">
+<rect x="20" y="55"  width="220" height="40" rx="6" fill="#ffd9a8"/><text x="130" y="80">chunk 1: L, A, solve → U, W</text>
+<rect x="20" y="105" width="220" height="40" rx="6" fill="#ffd9a8"/><text x="130" y="130">chunk 2: L, A, solve → U, W</text>
+<rect x="20" y="155" width="220" height="40" rx="6" fill="#ffd9a8"/><text x="130" y="180">chunk 3: L, A, solve → U, W</text>
+</g>
+<line x1="255" y1="125" x2="300" y2="125" stroke="#333" stroke-width="2" marker-end="url(#ar)"/>
+<text x="510" y="22" font-size="15" font-weight="bold" text-anchor="middle">Phase 2: loop over chunks (sequential)</text>
+<text x="510" y="40" font-size="12" text-anchor="middle" fill="#666">(cheap matrix multiplies only)</text>
+<g font-size="12" text-anchor="middle">
+<rect x="320" y="55"  width="380" height="40" rx="6" fill="#cfe3ff"/><text x="510" y="80">chunk 1: Δ = U − W·S,  out = ...,  S ← ...</text>
+<rect x="320" y="105" width="380" height="40" rx="6" fill="#cfe3ff"/><text x="510" y="130">chunk 2: Δ = U − W·S,  out = ...,  S ← ...</text>
+<rect x="320" y="155" width="380" height="40" rx="6" fill="#cfe3ff"/><text x="510" y="180">chunk 3: Δ = U − W·S,  out = ...,  S ← ...</text>
+</g>
+<g stroke="#333" stroke-width="2" marker-end="url(#ar)"><line x1="510" y1="96" x2="510" y2="103"/><line x1="510" y1="146" x2="510" y2="153"/></g>
+<text x="510" y="220" font-size="12" text-anchor="middle" fill="#666">S passes from one chunk to the next</text>
+</svg>
