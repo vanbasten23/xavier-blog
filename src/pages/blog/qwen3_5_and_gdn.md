@@ -252,10 +252,10 @@ Where:
 Therefore, the recurrent state for one sequence has shape:
 
 $$
-S_t \in = \mathbb{R}^{64 \times 128 \times 128}
+S_t \in \mathbb{R}^{\text{num\\_v\\_heads} \times D_k \times D_v}
 $$
 
-where 64 is the num_value_heads. Think of this matrix as **memory that maps keys to values**.
+Think of this matrix as **memory that maps keys to values**.
 
 Given a key $k$, the expression
 
@@ -320,28 +320,64 @@ Query the newly updated memory to produce the attention output.
 
 **Note:** The implementation optionally L2-normalizes Q and K, and always scales Q by $1/\sqrt{D_k}$. The equations above assume these operations have already been applied.
 
-#### 1.3 Why the Delta Rule Is Different from Ordinary Linear Attention
+#### 1.3 Three different states you need to distinguish
 
-Ordinary additive linear attention can be written as:
+<img
+  src="/images/qwen3_5_and_gdn/three_different_states.png"
+  width="700"
+/>
 
+All three matrices have the same shape `[D_k,D_v]`, but different contents.
+
+Only when `g_t=0`, meaning no decay, do we have:
+
+$$
+\widetilde S_t=S_{t-1}
+$$
+
+#### 1.4 Ordinary Linear Attention vs Delta Rule vs Gated Delta Rule
+
+To understand the difference, temporarily ignore decay and assume `beta_t=1`.
+Ordinary linear attention
 $$
 S_t = S_{t-1} + k_t v_t^\top
 $$
 
-It simply adds a new key-value association to memory.
 
-The gated delta rule instead performs:
+Delta rule
 
+$$
+S_t=S_{t-1}+
+k_t(v_t-S_{t-1}^\top k_t)^\top
+$$
+
+The delta rule first asks: What does my memory already know about this key? Then it updates the $S_t$ only the difference between what it knows and what it should know.
+
+Now bring back the two gates. The full Gated Delta Rule is:
 $$
 S_t = \widetilde{S}_t +
 \beta_t k_t(v_t - \widetilde{S}_t^\top k_t)^\top
 $$
 
-The key difference is the **prediction-error term**.
+<img
+  src="/images/qwen3_5_and_gdn/full_Gated_Delta_Rule_gates.png"
+  width="700"
+/>
 
-If memory already predicts the correct value, the update is small. If its prediction is wrong, the update corrects it.
+#### 1.5 What about KV cache?
 
-This resembles online learning: use the current key as an input, predict its target value, then update memory based on the prediction error.
+Gated DeltaNet stores the recurrent state instead of KV cache.
+
+In conventional softmax attention, each new token's key and value are appended to the KV cache.
+
+Gated DeltaNet compresses historical information into a fixed-size matrix:
+
+<img
+  src="/images/qwen3_5_and_gdn/gdn_historical_info.png"
+  width="700"
+/>
+
+The recurrent state has shape: `[B, Nv, Dk, Dv]` and there is **no sequence-length dimension**.
 
 ### [Code](https://github.com/huggingface/transformers/blob/fc00b5b3c9f9306c55908bb546fa3b033a4bfb1d/src/transformers/models/qwen3_5_moe/modeling_qwen3_5_moe.py#L423-L490)
 
@@ -442,243 +478,7 @@ Key idea:
 
 ### 1. The math
 
-#### 1.1 Start with the recurrent Gated Delta Rule
 
-For a single token and a single value head:
-
-$$
-\begin{aligned}
-\widetilde S_t &= \alpha_t S_{t-1},\\
-\hat v_t &= \widetilde S_t^\top k_t,\\
-\delta_t &= \beta_t(v_t-\hat v_t),\\
-S_t &= \widetilde S_t+k_t\delta_t^\top,\\
-o_t &= S_t^\top q_t
-\end{aligned}
-$$
-
-where:
-
-- $q_t,k_t\in\mathbb R^{D_k}$ are query and key vectors.
-- $v_t,\delta_t,o_t\in\mathbb R^{D_v}$ are value, correction, and output vectors.
-- $S_t\in\mathbb R^{D_k\times D_v}$ is the recurrent state.
-- $\beta_t\in(0,1)$ is the update gate.
-- $g_t\le0$ is the log-decay and $\alpha_t=e^{g_t}$ is the decay factor.
-
-The recurrence is sequential because $S_t$ depends on $S_{t-1}$.
-
-#### 1.2 Split the sequence into chunks
-
-Let chunk size be $C$ (default: 64).
-
-For one chunk, stack the token vectors into:
-
-$$
-Q,K\in\mathbb R^{C\times D_k},\qquad
-V\in\mathbb R^{C\times D_v}.
-$$
-
-Let $S_{\mathrm{in}}$ be the state before the chunk and $S_{\mathrm{out}}$ the state after it.
-
-For example, a 128-token prefill becomes two chunks of 64 tokens. Each chunk performs parallel matrix operations, while the second chunk receives the state from the first.
-
-<img
-  src="/images/qwen3_5_and_gdn/devide_tokens_into_chunks.png"
-  width="700"
-/>
-
-#### 1.3 Expand the recurrent state
-
-Define cumulative log-decay inside the chunk:
-
-$$
-G_i=\sum_{r=1}^{i}g_r.
-$$
-
-The decay from token $j$ to token $i$ is:
-
-$$
-d_{ij}=\exp(G_i-G_j),\qquad j\le i.
-$$
-
-Expanding the Gated Delta Rule recurrence
-
-$$\boxed{S_t = e^{g_t} S_{t-1} + k_t \delta_t^\top}$$
-
-yields:
-
-$$
-S_i=e^{G_i}S_{\mathrm{in}}
-+\sum_{j=1}^{i}d_{ij}k_j\delta_j^\top.
-$$
-
-Recall the original recurrent delta rule:
-
-$$\delta_i = \beta_i(v_i - \widetilde{S}_i^\top k_i)$$
-
-where
-
-$$
-\widetilde{S}\_i = e^{g_i} S\_{i-1}
-$$
-
-Substituting into the prediction-error update gives:
-
-$$
-\boxed{
-\delta_i=
-\beta_i v_i
--\beta_i e^{G_i}S_{\mathrm{in}}^\top k_i
--\sum_{j<i}\beta_i d_{ij}(k_i^\top k_j)\delta_j
-}
-$$
-
-This still contains dependencies on earlier corrections, but they are **linear** dependencies.
-
-#### 1.4 Turn the dependencies into a triangular solve
-
-Define the strictly lower-triangular matrix $L\in\mathbb R^{C\times C}$:
-
-$$
-L_{ij}=
-\begin{cases}
-\beta_i(k_i^\top k_j)e^{G_i-G_j},&j<i,\\\\
-0,&j\ge i.
-\end{cases}
-$$
-
-where $k_i\in\mathbb R^{D_k}$ is the key vector, $\beta_t\in(0,1)$ is the update gate.
-
-Define $B=\operatorname{diag}(\beta_1,\dots,\beta_C)$.
-
-Let $\Delta\in\mathbb R^{C\times D_v}$ contain the correction vectors as rows.
-
-Let $Z\in\mathbb R^{C\times D_k}$ have row $i$ equal to $\beta_i e^{G_i}k_i^\top$.
-
-Then (TODO: how do we get the formula below?):
-
-$$
-(I+L)\Delta=BV-ZS_{\mathrm{in}}.
-$$
-
-Therefore:
-
-$$
-\Delta=(I+L)^{-1}BV-(I+L)^{-1}ZS_{\mathrm{in}}.
-$$
-
-Define:
-
-$$
-U=(I+L)^{-1}BV,\qquad W=(I+L)^{-1}Z.
-$$
-
-So the key identity is:
-
-$$
-\boxed{\Delta=U-WS_{\mathrm{in}}}
-$$
-
-That's what these three lines are doing:
-
-```
-new_values = torch.linalg.solve_triangular(
-    ut_system, v_beta,
-    upper=False, unitriangular=True,
-)
-
-k_cumdecay = torch.linalg.solve_triangular(
-    ut_system, decayed_k_beta,
-    upper=False, unitriangular=True,
-)
-
-v_new = new_values[:, :, i] - (
-    k_cumdecay[:, :, i] @ last_recurrent_state
-)
-```
-
-`v_new` is really the matrix of corrected value updates, $\Delta$, not simply the original value tensor.
-
-#### 1.5 Compute all outputs in a chunk
-
-Once we have $\Delta$, the output for token $i$ is:
-
-$$
-o_i=e^{G_i}q_i^\top S_{\mathrm{in}}
-+\sum_{j\le i}e^{G_i-G_j}(q_i^\top k_j)\delta_j.
-$$
-
-This separates natually into two pieces.
-
-**Inter-chunk attention**: The contribution from the state that existed before this chunk.
-
-$$
-O_{\mathrm{inter}}=Q_{\mathrm{scaled}}S_{\mathrm{in}}
-$$
-
-where
-$$
-(Q_{\mathrm{scaled}})_i=e^{G_i}q_i^\top.
-$$
-
-**Intra-chunk attention**: The contribution from tokens in the current chunk.
-
-Define the causal matrix A:
-
-$$
-A_{ij}=
-\begin{cases}
-(q_i^\top k_j)e^{G_i-G_j},&j\le i,\\
-0,&j>i.
-\end{cases}
-$$
-
-Then:
-
-$$
-O_{\mathrm{intra}}=A\Delta
-$$
-
-And finally:
-
-$$
-\boxed{O_{\mathrm{chunk}}=Q_{\mathrm{scaled}}S_{\mathrm{in}}+A\Delta}
-$$
-
-The diagonal of $A$ is included: a token can read its own newly updated state.
-
-Notice that A is lower triangular. It includes the diagonal because each token is allowed to read its own state update.
-
-#### 1.6 Compute the final state of the chunk
-
-We also need the recurrent state to process the next chunk.
-
-Using the expanded recurrence:
-
-$$
-S_{\mathrm{out}}=e^{G_C}S_{\mathrm{in}}
-+\sum_{j=1}^{C}e^{G_C-G_j}k_j\delta_j^\top.
-$$
-
-Define a scaled key matrix with rows:
-
-$$
-(K_{\mathrm{scaled}})_j=e^{G_C-G_j}k_j^\top.
-$$
-
-Then:
-
-$$
-\boxed{S_{\mathrm{out}}=e^{G_C}S_{\mathrm{in}}+K_{\mathrm{scaled}}^\top\Delta}
-$$
-
-This is the state passed to the next chunk.
-
-```
-last_recurrent_state = (
-    last_recurrent_state * chunk_decay[:, :, i]
-    + key[:, :, i].transpose(-1, -2) @ v_new
-)
-```
 
 ### The code.
 
