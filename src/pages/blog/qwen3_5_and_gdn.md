@@ -82,6 +82,29 @@ class Qwen3_5MoeDecoderLayer(GradientCheckpointingLayer):
 
 [Qwen3_5MoeGatedDeltaNet](https://github.com/huggingface/transformers/blob/e20e0787c9863f4b78781e603adfe6648415a854/src/transformers/models/qwen3_5_moe/modeling_qwen3_5_moe.py#L491-L654)
 
+| Symbol | Hugging Face config field | Value | Comment |
+| :--- | :--- | :--- | :--- |
+| `W` | `linear_conv_kernel_dim` | 4 | Conv1D kernel width |
+| `Nk` | `linear_num_key_heads` | 16 | na |
+| `Nv` | `linear_num_value_heads` | 64 | na |
+| `Dk` | `linear_key_head_dim` | 128 | na |
+| `Dv` | `linear_value_head_dim` | 128 | na |
+| `C` | Derived, not directly configured | 12,288 | Number of Conv1D channels |
+
+For Gated DeltaNet, the convolution operates on the concatenated Q, K, and V projections. Therefore, to calculate `C`:
+```
+key_dim = Nk * Dk
+value_dim = Nv * Dv
+
+C = key_dim * 2 + value_dim
+```
+
+*Understand W*:
+`W = 4` means the causal convolution operates on four consecutive tokens:
+(x_(t-3), x_(t-2), x_(t-1), x_t)  ==Conv1D=> y_t
+Mathematically, only the previous W-1 tokens need to be retained between decode steps.
+
+
 Qwen3_5MoeGatedDeltaNet.forward with annotations. There are 5 stages:
 1. Linear projections (Generate Q, K, V, output gate z, update gate b, decay gate a)
 2. Causal Conv1D + SiLU (Mix neighboring tokens in QKV)
@@ -89,6 +112,7 @@ Qwen3_5MoeGatedDeltaNet.forward with annotations. There are 5 stages:
 4. Gated RMSNorm (Normalize the GDN output and apply gate z)
 5. Output projection ([B, T, 4096])
 ```
+
 @force_accelerate_hooks("conv1d")
 def forward(
     self,
@@ -98,131 +122,160 @@ def forward(
     **kwargs: Unpack[TransformersKwargs],
 ):
     # Part A — Input and cache
-    # Zero out padded tokens, if any; the shape is unchanged.
-    hidden_states = apply_mask_to_padding_states(hidden_states, attention_mask)  # [B,T,4096]
+    # hidden_states: [B, T, H]
+    hidden_states = apply_mask_to_padding_states(hidden_states, attention_mask)
+    # [B, T, H]
 
-    batch_size, seq_len, _ = hidden_states.shape  # B, T, H=4096
+    # Set up dimensions for reshapes later
+    batch_size, seq_len, _ = hidden_states.shape
+    # batch_size = B, seq_len = T
 
-    # Load TWO kinds of persistent per-layer state, when available.
+    # Retrieve conv and recurrent states if there is a cache. They may be None if the layer is not initialized.
     if cache_params is not None:
         conv_state = cache_params.get_conv_state(self.layer_idx, state_idx=0)
-        # conv_state: [B,C,W-1] = [B,12288,3], if already initialized
         recurrent_state = cache_params.get_recurrent_state(self.layer_idx, state_idx=0)
-        # recurrent_state: [B,Nv,Dk,Dv] = [B,64,128,128], if initialized
+        # recurrent_state: [B, Nv, Dk, Dv] or None
     else:
         conv_state, recurrent_state = None, None
 
     # Part B — Four linear projections
     # Four independent projections from the same hidden_states.
-    mixed_qkv = self.in_proj_qkv(hidden_states)  # [B,T,2*Kdim+Vdim] = [B,T,12288]
-    mixed_qkv = mixed_qkv.transpose(1, 2)       # [B,12288,T] (Conv1D channel-first)
+    mixed_qkv = self.in_proj_qkv(hidden_states)
+    # [B, T, C]
+    mixed_qkv = mixed_qkv.transpose(1, 2)
+    # [B, C, T]
 
-    z = self.in_proj_z(hidden_states)            # [B,T,Vdim] = [B,T,8192], produces the output gate.
-    z = z.reshape(batch_size, seq_len, -1, self.head_v_dim)  # [B,T,Nv,Dv]=[B,T,64,128]
+    z = self.in_proj_z(hidden_states)
+    # [B, T, Nv*Dv]
+    z = z.reshape(batch_size, seq_len, -1, self.head_v_dim)
+    # [B, T, Nv, Dv]
 
-    b = self.in_proj_b(hidden_states)            # [B,T,Nv] = [B,T,64] (write gate logits). Produces the delta-rule write gate.
-    a = self.in_proj_a(hidden_states)            # [B,T,Nv] = [B,T,64] (decay gate logits). Produces the decay/forget gate.
+    b = self.in_proj_b(hidden_states)
+    # [B, T, Nv]
+    a = self.in_proj_a(hidden_states)
+    # [B, T, Nv]
 
     # Part C — Causal Conv1D
     # DECODE CONV PATH: one token, existing conv cache, not recording past.
     if conv_state is not None and seq_len == 1 and not cache_params.is_recording_past(self.layer_idx):
+        # Single-token cached decode: the fused per-step kernel updates the conv state in-place.
         mixed_qkv = causal_conv1d_update(
-            mixed_qkv,                      # [B,12288,1]
-            conv_state,                     # [B,12288,3]; mutated to hold newest history
-            self.conv1d.weight.squeeze(1), # [C,W] = [12288,4]; depthwise weights
-            self.conv1d.bias,              # None (bias=False)
-            self.activation,               # 'silu'
-        )  # [B,12288,1]
+            mixed_qkv,
+            conv_state,
+            self.conv1d.weight.squeeze(1),
+            self.conv1d.bias,
+            self.activation,
+        )
+        # [B, C, T]
     else:
         # PREFILL / GENERAL CONV PATH: cache update may prepend W-1 past tokens.
-        if cache_params is not None:
+	if cache_params is not None:
             mixed_qkv = cache_params.update_conv_state(
                 mixed_qkv, self.layer_idx, conv_kernel_size=self.conv_kernel_size
-            )  # typically [B,12288,T+3] when prior history is prepended;
-               # confirm exact behavior in the cache implementation.
+            )
 
         mixed_qkv = causal_conv1d_fn(
-            mixed_qkv,                      # [B,12288,L], L=T or possibly T+3
-            self.conv1d.weight.squeeze(1), # [12288,4]
-            self.conv1d.bias,              # None
-            activation=self.activation,    # 'silu'
+            mixed_qkv,
+            self.conv1d.weight.squeeze(1),
+            self.conv1d.bias,
+            activation=self.activation,
             **kwargs,
-        )  # [B,12288,L] for causal Conv1D helper
+        )
 
-        # Keep only the T outputs corresponding to current tokens.
+        # Drop the additional previous states
         if cache_params is not None:
-            mixed_qkv = mixed_qkv[:, :, -seq_len:]  # [B,12288,T]
+            mixed_qkv = mixed_qkv[:, :, -seq_len:]
+            # [B, C, T]
 
     # Part D — Split Q, K, V
-    mixed_qkv = mixed_qkv.transpose(1, 2)  # [B,T,12288]
+    mixed_qkv = mixed_qkv.transpose(1, 2)
+    # [B, T, C]
     query, key, value = torch.split(
-        mixed_qkv,               # [B,T,12288]
-        [self.key_dim,           # 2048
-         self.key_dim,           # 2048
-         self.value_dim],        # 8192
+        mixed_qkv,
+        [
+            self.key_dim,
+            self.key_dim,
+            self.value_dim,
+        ],
         dim=-1,
-    )  # query [B,T,2048], key [B,T,2048], value [B,T,8192]
+    )
+    # query: [B, T, Nk*Dk]
+    # key:   [B, T, Nk*Dk]
+    # value: [B, T, Nv*Dv]
 
     # Notice how this differs from standard GQA: Qwen's GDN uses fewer 
     # Q/K heads than value heads. The GDN helper expands the Q/K head
     # mapping logically to match the 64 V heads.
-    query = query.reshape(batch_size, seq_len, -1, self.head_k_dim) # [B,T,16,128], 16 is the num_q_heads
-    key = key.reshape(batch_size, seq_len, -1, self.head_k_dim)     # [B,T,16,128], 16 is the num_k_heads
-    value = value.reshape(batch_size, seq_len, -1, self.head_v_dim) # [B,T,64,128], 64 is the num_v_heads
+    query = query.reshape(batch_size, seq_len, -1, self.head_k_dim)
+    # [B, T, Nk, Dk]
+    key = key.reshape(batch_size, seq_len, -1, self.head_k_dim)
+    # [B, T, Nk, Dk]
+    value = value.reshape(batch_size, seq_len, -1, self.head_v_dim)
+    # [B, T, Nv, Dv]
 
     # Part E — Compute update and decay gates.
     # - `beta` determines how strongly the state is updated.
     # - `g` determines forgetting.
     # Gate controlling write/correction amount for each V head.
-    beta = b.sigmoid()  # [B,T,64], values in (0,1)
-
-    # g is LOG decay; exp(g) is a per-head forget multiplier in (0,1].
-    # A_log [64], dt_bias [64], a [B,T,64] -> broadcast result [B,T,64].
-    g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)  # [B,T,64], float32
+    beta = b.sigmoid()
+    # [B, T, Nv]
+    # If the model is loaded in fp16, without the .float() here, A might be -inf
+    g = -self.A_log.float().exp() * F.softplus(a.float() + self.dt_bias)
+    # [B, T, Nv]
 
     # Part F — Execute the Gated Delta Rule
     # DECODE GDN: recurrent algorithm when past state exists and T=1.
     if recurrent_state is not None and seq_len == 1:
         core_attn_out, last_recurrent_state = torch_recurrent_gated_delta_rule(
-            query,             # [B,1,16,128]
-            key,               # [B,1,16,128]
-            value,             # [B,1,64,128]
-            g=g,               # [B,1,64]
-            beta=beta,         # [B,1,64]
-            initial_state=recurrent_state,  # [B,64,128,128]
+            query,
+            key,
+            value,
+            g=g,
+            beta=beta,
+            initial_state=recurrent_state,
             output_final_state=cache_params is not None,
             use_qk_l2norm_in_kernel=True,
             cu_seqlens=kwargs.pop("cu_seq_lens_q", None),
             **kwargs,
-        )  # core_attn_out [B,1,64,128]; final state [B,64,128,128] (or None)
+        )
     else:
         # PREFILL GDN: chunk-wise algorithm, optionally with an initial state.
         core_attn_out, last_recurrent_state = torch_chunk_gated_delta_rule(
-            query,             # [B,T,16,128]
-            key,               # [B,T,16,128]
-            value,             # [B,T,64,128]
-            g=g,               # [B,T,64]
-            beta=beta,         # [B,T,64]
-            initial_state=recurrent_state,  # [B,64,128,128] or None
+            query,
+            key,
+            value,
+            g=g,
+            beta=beta,
+            initial_state=recurrent_state,
             output_final_state=cache_params is not None,
             use_qk_l2norm_in_kernel=True,
             cu_seqlens=kwargs.pop("cu_seq_lens_q", None),
             **kwargs,
-        )  # core_attn_out [B,T,64,128]; final state [B,64,128,128] (or None)
+        )
 
+    # core_attn_out:       [B, T, Nv, Dv]
+    # last_recurrent_state: [B, Nv, Dk, Dv] or None
+
+    # Update cache
     if cache_params is not None:
         cache_params.update_recurrent_state(last_recurrent_state, self.layer_idx)
-        # Persist recurrent state for subsequent decode calls: [B,64,128,128]
+        # Persist recurrent state for subsequent decode calls
 
     # Part G — Normalize, gate, and project
     # Gated RMSNorm is applied independently to each (token, V-head) vector.
-    core_attn_out = core_attn_out.reshape(-1, self.head_v_dim)  # [B*T*64,128]
-    z = z.reshape(-1, self.head_v_dim)                          # [B*T*64,128]
-    core_attn_out = self.norm(core_attn_out, z)                # [B*T*64,128]
-    core_attn_out = core_attn_out.reshape(batch_size, seq_len, -1) # [B,T,8192]
+    core_attn_out = core_attn_out.reshape(-1, self.head_v_dim)
+    # [B*T*Nv, Dv]
+    z = z.reshape(-1, self.head_v_dim)
+    # [B*T*Nv, Dv]
+    core_attn_out = self.norm(core_attn_out, z)
+    # [B*T*Nv, Dv]
+    core_attn_out = core_attn_out.reshape(batch_size, seq_len, -1)
+    # [B, T, Nv*Dv]
 
-    output = self.out_proj(core_attn_out)  # [B,T,4096]
-    return output                          # [B,T,4096]
+    output = self.out_proj(core_attn_out)
+    # [B, T, H]
+    return output
+                        # [B,T,4096]
 ```
 
 Note:
