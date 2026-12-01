@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="410" viewBox="0 0 860 410" font-family="-apple-system, Segoe UI, Roboto, sans-serif" font-size="13">
+<defs><marker id="ar" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#333"/></marker></defs>
+<rect width="860" height="410" fill="white"/>
+<text x="10" y="22" font-size="14" font-weight="bold">Packed x (K = 4):  X has 5 tokens, Y has 2 tokens and history [y₋₃, y₋₂, y₋₁]</text>
+<rect x="150" y="40" width="56" height="32" fill="#cfe3ff" stroke="#fff"/><text x="178" y="61" text-anchor="middle">X₀</text>
+<rect x="210" y="40" width="56" height="32" fill="#cfe3ff" stroke="#fff"/><text x="238" y="61" text-anchor="middle">X₁</text>
+<rect x="270" y="40" width="56" height="32" fill="#cfe3ff" stroke="#fff"/><text x="298" y="61" text-anchor="middle">X₂</text>
+<rect x="330" y="40" width="56" height="32" fill="#cfe3ff" stroke="#fff"/><text x="358" y="61" text-anchor="middle">X₃</text>
+<rect x="390" y="40" width="56" height="32" fill="#cfe3ff" stroke="#fff"/><text x="418" y="61" text-anchor="middle">X₄</text>
+<rect x="450" y="40" width="56" height="32" fill="#ffd9a8" stroke="#fff"/><text x="478" y="61" text-anchor="middle">Y₀</text>
+<rect x="510" y="40" width="56" height="32" fill="#ffd9a8" stroke="#fff"/><text x="538" y="61" text-anchor="middle">Y₁</text>
+<text x="178" y="88" text-anchor="middle" font-size="11" fill="#777">row 0</text>
+<text x="238" y="88" text-anchor="middle" font-size="11" fill="#777">row 1</text>
+<text x="298" y="88" text-anchor="middle" font-size="11" fill="#777">row 2</text>
+<text x="358" y="88" text-anchor="middle" font-size="11" fill="#777">row 3</text>
+<text x="418" y="88" text-anchor="middle" font-size="11" fill="#777">row 4</text>
+<text x="478" y="88" text-anchor="middle" font-size="11" fill="#777">row 5</text>
+<text x="538" y="88" text-anchor="middle" font-size="11" fill="#777">row 6</text>
+<rect x="267" y="36" width="242" height="40" fill="none" stroke="#d05050" stroke-width="2.5" rx="4"/>
+<text x="580" y="62" font-size="12" fill="#d05050">Step 1: Y₀'s window = X₂ X₃ X₄ Y₀  ✗</text>
+<text x="10" y="128" font-size="14" font-weight="bold">Step 2: per-request fix-up for Y</text>
+<text x="10" y="168" font-size="12">combined_tokens</text>
+<rect x="150" y="148" width="56" height="32" fill="#eee" stroke="#fff"/><text x="178" y="169" text-anchor="middle">y₋₃</text>
+<rect x="210" y="148" width="56" height="32" fill="#eee" stroke="#fff"/><text x="238" y="169" text-anchor="middle">y₋₂</text>
+<rect x="270" y="148" width="56" height="32" fill="#eee" stroke="#fff"/><text x="298" y="169" text-anchor="middle">y₋₁</text>
+<rect x="330" y="148" width="56" height="32" fill="#ffd9a8" stroke="#fff"/><text x="358" y="169" text-anchor="middle">Y₀</text>
+<rect x="390" y="148" width="56" height="32" fill="#ffd9a8" stroke="#fff"/><text x="418" y="169" text-anchor="middle">Y₁</text>
+<rect x="450" y="148" width="56" height="32" fill="#f3f0ea" stroke="#999" stroke-dasharray="4,3"/><text x="478" y="169" text-anchor="middle">Y₁</text>
+<text x="238" y="200" text-anchor="middle" font-size="11" fill="#777">cached conv_state</text>
+<text x="418" y="200" text-anchor="middle" font-size="11" fill="#777">x_first (last one is a clamped duplicate)</text>
+<line x1="152" y1="214" x2="384" y2="214" stroke="#5a9e4b" stroke-width="5" stroke-linecap="round"/>
+<text x="396" y="218" font-size="12" fill="#5a9e4b">j=0 → row 5 ✓</text>
+<line x1="212" y1="238" x2="444" y2="238" stroke="#2a62b8" stroke-width="5" stroke-linecap="round"/>
+<text x="456" y="242" font-size="12" fill="#2a62b8">j=1 → row 6 ✓</text>
+<line x1="272" y1="262" x2="504" y2="262" stroke="#999" stroke-width="5" stroke-linecap="round"/>
+<text x="516" y="266" font-size="12" fill="#999">j=2 → scatter −1, dropped</text>
+<text x="10" y="232" font-size="12">conv windows</text>
+<text x="10" y="310" font-size="14" font-weight="bold">Step 3: new conv_state for Y (length 2)</text>
+<text x="10" y="350" font-size="12">is_from_old_state</text>
+<text x="178" y="350" text-anchor="middle" font-size="12">T</text>
+<text x="238" y="350" text-anchor="middle" font-size="12">F</text>
+<text x="298" y="350" text-anchor="middle" font-size="12">F</text>
+<text x="10" y="384" font-size="12">new state</text>
+<rect x="150" y="364" width="56" height="32" fill="#eee" stroke="#fff"/><text x="178" y="385" text-anchor="middle">y₋₁</text>
+<rect x="210" y="364" width="56" height="32" fill="#ffd9a8" stroke="#fff"/><text x="238" y="385" text-anchor="middle">Y₀</text>
+<rect x="270" y="364" width="56" height="32" fill="#ffd9a8" stroke="#fff"/><text x="298" y="385" text-anchor="middle">Y₁</text>
+<text x="346" y="384" font-size="12" fill="#555">= old state shifted left by 2, then the last 2 new tokens</text>
+</svg>

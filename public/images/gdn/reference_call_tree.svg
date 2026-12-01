@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="250" viewBox="0 0 820 250" font-family="-apple-system, Segoe UI, Roboto, sans-serif">
+<defs><marker id="ar" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#333"/></marker></defs>
+<rect width="820" height="250" fill="white"/>
+  <g font-size="13">
+    <rect x="10" y="10" width="300" height="40" rx="6" fill="#cfe3ff"/><text x="20" y="35">run_jax_gdn_attention_local_ref  (L506)</text>
+    <rect x="60" y="70" width="270" height="40" rx="6" fill="#e7f3df"/><text x="70" y="95">① ragged_conv1d_jax  (L443)</text>
+    <rect x="380" y="60" width="420" height="28" rx="6" fill="#f3f0ea"/><text x="390" y="79">decode-only batch → ragged_conv1d_decode_only (L376)</text>
+    <rect x="380" y="92" width="420" height="28" rx="6" fill="#f3f0ea"/><text x="390" y="111">otherwise → ragged_conv1d_mixed_prefill (L294)</text>
+    <rect x="60" y="140" width="270" height="40" rx="6" fill="#ffd9a8"/><text x="70" y="165">② ragged_gated_delta_rule_ref  (L100)</text>
+    <rect x="380" y="130" width="420" height="60" rx="6" fill="#f3f0ea"/>
+    <text x="390" y="150">SiLU → split q,k,v → lax.scan over EVERY token:</text>
+    <text x="390" y="170">  gather state[state_indices[req]] → β, g → l2norm →</text>
+    <text x="390" y="186">  _recurrent_gated_delta_rule_step (L43) → scatter state back</text>
+  </g>
+  <g stroke="#333" stroke-width="1.5" fill="none" marker-end="url(#ar)">
+    <path d="M30,50 L30,90 L58,90"/><path d="M30,90 L30,160 L58,160"/>
+    <line x1="330" y1="90" x2="378" y2="76"/><line x1="330" y1="90" x2="378" y2="106"/>
+    <line x1="330" y1="160" x2="378" y2="160"/>
+  </g>
+  <text x="10" y="225" font-size="13" fill="#555">Returns ((new_conv_state, new_recurrent_state), output)</text>
+</svg>

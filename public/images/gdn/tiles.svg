@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="260" viewBox="0 0 860 260" font-family="-apple-system, Segoe UI, Roboto, sans-serif">
+<defs><marker id="ar" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#333"/></marker></defs>
+<rect width="860" height="260" fill="white"/>
+  <text x="10" y="22" font-size="14" font-weight="bold">BATCHED: one tile = several decode requests × 1 token</text>
+  <g font-size="13" text-anchor="middle">
+    <rect x="20" y="35" width="160" height="40" rx="6" fill="#cfe3ff" stroke="#4a7fd4"/>
+    <text x="60" y="60">A</text><text x="100" y="60">B</text><text x="140" y="60">C</text>
+    <text x="260" y="60" fill="#555">p_id 0 (seq_tile_size = 3 here)</text>
+  </g>
+  <text x="10" y="115" font-size="14" font-weight="bold">PER_SEQ: one tile = one chunk of one request (chunk_size = 4 here)</text>
+  <g font-size="13" text-anchor="middle">
+    <rect x="20"  y="130" width="200" height="40" rx="6" fill="#ffd9a8" stroke="#e0a030"/><text x="120" y="155">D₁ D₂ D₃ D₄</text>
+    <rect x="250" y="130" width="200" height="40" rx="6" fill="#ffd9a8" stroke="#e0a030"/><text x="350" y="155">D₅ · · ·  (r_size = 1)</text>
+    <rect x="480" y="130" width="200" height="40" rx="6" fill="#f6c58f" stroke="#e0a030"/><text x="580" y="155">E₁₁ E₁₂ E₁₃ ·  (r_size = 3)</text>
+    <text x="120" y="190" fill="#555">p_id 0 (first)</text><text x="350" y="190" fill="#555">p_id 1 (last)</text><text x="580" y="190" fill="#555">p_id 2 (first + last)</text>
+  </g>
+  <g stroke="#a33" stroke-width="1.5" fill="none" marker-end="url(#ar)"><path d="M220,140 C235,120 235,120 248,140"/></g>
+  <text x="235" y="118" font-size="11" text-anchor="middle" fill="#a33">carry</text>
+  <text x="10" y="225" font-size="12" fill="#555">State is read from HBM only on a request's <b>first</b> tile (and only if has_initial_state), and written back only on its <b>last</b> tile.</text>
+  <text x="10" y="245" font-size="12" fill="#555">Between tiles of the same request, the state is passed through VMEM scratch ("carry"). That's why the grid must run in order.</text>
+</svg>

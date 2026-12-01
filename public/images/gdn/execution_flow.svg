@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="560" viewBox="0 0 860 560" font-family="-apple-system, Segoe UI, Roboto, sans-serif">
+<defs><marker id="ar" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#333"/></marker></defs>
+<rect width="860" height="560" fill="white"/>
+  <g font-size="13">
+    <rect x="10" y="10" width="840" height="120" rx="8" fill="#eef5ff" stroke="#4a7fd4"/>
+    <text x="20" y="32" font-weight="bold">fused_conv1d_gdn  (wrapper.py:343)   — plain JAX, runs once per layer call</text>
+    <text x="30" y="55">Step 1  validate inputs</text>
+    <text x="30" y="75">Step 2  pick tile sizes (tiling.get_tile_sizes), pad activations</text>
+    <text x="30" y="95">Step 3–5  reshape states/weights, build BlockSpecs (SMEM / VMEM / HBM)</text>
+    <text x="30" y="115">Then: call_kernel(BATCHED)  →  call_kernel(PER_SEQ)        (wrapper.py:722, 726)</text>
+
+    <rect x="10" y="150" width="410" height="90" rx="8" fill="#e7f3df" stroke="#5a9e4b"/>
+    <text x="20" y="172" font-weight="bold">call_kernel(BATCHED)  — decode requests</text>
+    <text x="30" y="194">compute_batched_seq_metadata  (metadata.py:23)</text>
+    <text x="30" y="214">pl.pallas_call(outer_kernel)  name: fused_conv1d_gdn_batched_…</text>
+    <text x="30" y="232" fill="#666">GDNConfig: seq_tile_size = many, chunk_size = 1</text>
+
+    <rect x="440" y="150" width="410" height="90" rx="8" fill="#fff1df" stroke="#e0a030"/>
+    <text x="450" y="172" font-weight="bold">call_kernel(PER_SEQ)  — prefill requests</text>
+    <text x="460" y="194">compute_per_seq_metadata  (metadata.py:70)</text>
+    <text x="460" y="214">pl.pallas_call(outer_kernel)  name: fused_conv1d_gdn_per_seq_…</text>
+    <text x="460" y="232" fill="#666">GDNConfig: seq_tile_size = 1, chunk_size = tile</text>
+
+    <rect x="10" y="270" width="840" height="70" rx="8" fill="#f3f0ea" stroke="#999"/>
+    <text x="20" y="292" font-weight="bold">outer_kernel  (wrapper.py:219)   — inside the Pallas kernel</text>
+    <text x="30" y="314">memory_ref.create_allocs → pltpu.emit_pipeline(body=inner_kernel, grid=(num_tiles,))</text>
+    <text x="30" y="332" fill="#666">The pipeline copies each tile's inputs HBM→VMEM and outputs VMEM→HBM, double-buffered, so copying overlaps compute.</text>
+
+    <rect x="10" y="360" width="840" height="190" rx="8" fill="#fff" stroke="#333"/>
+    <text x="20" y="382" font-weight="bold">inner_kernel  (wrapper.py:32)   — runs once per tile, on data already in VMEM</text>
+    <text x="30" y="406">a. vmem_ldst.load_and_select_states → previous conv + recurrent state (from HBM, from the previous tile, or zeros)</text>
+    <text x="30" y="428">b. compute_conv1d.causal_conv1d → conv output + new conv_state                       (HF Part C)</text>
+    <text x="30" y="450">c. jax.nn.silu                                                                                                  (HF Part C activation)</text>
+    <text x="30" y="472">d. if cfg.use_recurrent:  compute_gdn.recurrent_gdn                                       (HF Part D–F, decode)</text>
+    <text x="30" y="494">    else:                          compute_gdn.chunked_gdn                                         (HF Part D–F, prefill)</text>
+    <text x="30" y="516">e. write out, new conv_state, new recurrent_state to VMEM out buffers (+ carry to next tile)</text>
+    <text x="30" y="538" fill="#666">β, g, l2norm, q-scaling and GQA head repeat all happen inside step d.</text>
+  </g>
+  <g stroke="#333" stroke-width="1.5" marker-end="url(#ar)">
+    <line x1="215" y1="130" x2="215" y2="148"/><line x1="645" y1="130" x2="645" y2="148"/>
+    <line x1="215" y1="240" x2="215" y2="268"/><line x1="645" y1="240" x2="645" y2="268"/>
+    <line x1="430" y1="340" x2="430" y2="358"/>
+  </g>
+</svg>
