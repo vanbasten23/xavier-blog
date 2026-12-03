@@ -115,6 +115,23 @@ return jax.lax.cond(is_decode_only, decode_only_branch, mixed_prefill_branch, op
 
 Both return `(out [N, D], updated_conv_state [P, K−1, D])`.
 
+
+### Q: Why do we need a complicated "ragged_conv1d_mixed_prefill" reference impl when there is already a simpler version reference impl "ragged_conv1d_decode_only"?
+
+The short answer: `decode_only` can't handle prefill at all. The two functions aren't a simple and a complicated version of the same thing. `decode_only` is a special case, and `mixed_prefill` is the general case.
+
+Why `decode_only` breaks for prefill
+
+decode_only assumes two things:
+1. Token i belongs to request i, so it can use `state_indices[token_idx]`.
+2. A token's conv window = its K−1 cached inputs + itself.
+
+Both fail once a request has more than 1 token. Take a prompt `[a, b, c, d, e]`:
+- Token `c`'s window is `[s₋₁, a, b, c]`. Two of its inputs are earlier tokens in the same batch, not the cache.
+- Only the very first token's window comes fully from `conv_state`.
+- There's no single slot per token to read from.
+
+
 ### [`ragged_conv1d_decode_only`](https://github.com/vanbasten23/tokamax/blob/42acbdcf6df99ab906fac2d096cb44df91673b7e/tokamax/_src/ops/causal_conv1d_gated_delta_rule/reference.py#L376-L440)
 
 The idea: each token is its own request, so its conv window is just "the K−1 cached inputs + this token".
