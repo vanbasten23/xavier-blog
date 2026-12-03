@@ -137,46 +137,64 @@ Both fail once a request has more than 1 token. Take a prompt `[a, b, c, d, e]`:
 The idea: each token is its own request, so its conv window is just "the K−1 cached inputs + this token".
 
 ```
-num_tokens = x.shape[0]                                   # N
+def ragged_conv1d_decode_only(
+    x,
+    conv_state,
+    conv_weight,
+    conv_bias,
+    query_start_loc,
+    state_indices,
+    distribution,
+    has_initial_state,
+    *,
+    kernel_size,
+):
+    num_tokens = x.shape[0]                                   # N
 
-token_idx = jnp.arange(num_tokens)                        # [N]
-req_state_indices = state_indices[token_idx]              # [N]  slot of each token's request
-# Assumes token i belongs to request i (query_start_loc = [0,1,2,...]).
+    token_idx = jnp.arange(num_tokens)                        # [N]
+    req_state_indices = state_indices[token_idx]              # [N]  slot of each token's request
+    # Assumes token i belongs to request i (query_start_loc = [0,1,2,...]).
 
-raw_state = conv_state[req_state_indices]                 # [N, K-1, D]  gather cached inputs
-gathered_state = jnp.where(
-    has_initial_state[token_idx, None, None],             # [N, 1, 1]
-    raw_state, jnp.zeros_like(raw_state))                 # [N, K-1, D]  zeros if no history
+    raw_state = conv_state[req_state_indices]                 # [N, K-1, D]  gather cached inputs
+    # N.B. `has_initial_state[token_idx]` has shape [N] 
+    # The manual added `None, None` in `has_initial_state[token_idx, None, None]-->[token_idx, 1, 1]` is needed
+    # so that `has_initial_state[token_idx, None, None]` can be broadcast to the same shape as
+    # other operands (e.g. `raw_state`) in jnp.where. Without it,
+    # `has_initial_state` will be treated as `[      N]`   → treated as `[1, 1, N]` hence may fail to
+    # broadcast to the same shape as `raw_state`.
+    gathered_state = jnp.where(
+        has_initial_state[token_idx, None, None],             # [N, 1, 1]
+        raw_state, jnp.zeros_like(raw_state))                 # [N, K-1, D]  zeros if no history
 
-lhs = jnp.concatenate([
-    gathered_state.astype(f32),                           # [N, K-1, D]  x[t-3], x[t-2], x[t-1]
-    x[:, jnp.newaxis, :].astype(f32),                     # [N, 1,   D]  x[t]
-], axis=1)                                                # [N, K, D]    full conv window, oldest first
+    lhs = jnp.concatenate([
+        gathered_state.astype(f32),                           # [N, K-1, D]  x[t-3], x[t-2], x[t-1]
+        x[:, jnp.newaxis, :].astype(f32),                     # [N, 1,   D]  x[t]
+    ], axis=1)                                                # [N, K, D]    full conv window, oldest first
 
-out = jnp.einsum("nkd,dk->nd", lhs,
-                 conv_weight[:, 0, :].astype(f32),        # [D, K]
-                 precision=HIGHEST)                       # [N, D]
-# out[n, d] = Σ_k lhs[n, k, d] * w[d, k]  → depthwise: each channel d has its own K weights
+    out = jnp.einsum("nkd,dk->nd", lhs,
+                     conv_weight[:, 0, :].astype(f32),        # [D, K]
+                     precision=HIGHEST)                       # [N, D]
+    # out[n, d] = Σ_k lhs[n, k, d] * w[d, k]  → depthwise: each channel d has its own K weights
 
-if conv_bias is not None:
-    out = out + conv_bias.astype(f32)                     # [N, D] + [D]
+    if conv_bias is not None:
+        out = out + conv_bias.astype(f32)                     # [N, D] + [D]
 
-num_valid_seqs = distribution[2]                          # scalar
+    num_valid_seqs = distribution[2]                          # scalar
 
-new_state_extracted = jnp.concatenate([
-    gathered_state[:, 1:, :],                             # [N, K-2, D]  drop the oldest input
-    x[:, jnp.newaxis, :].astype(conv_state.dtype),        # [N, 1,   D]  append the current token
-], axis=1)                                                # [N, K-1, D]  window slides by one
+    new_state_extracted = jnp.concatenate([
+        gathered_state[:, 1:, :],                             # [N, K-2, D]  drop the oldest input
+        x[:, jnp.newaxis, :].astype(conv_state.dtype),        # [N, 1,   D]  append the current token
+    ], axis=1)                                                # [N, K-1, D]  window slides by one
 
-valid_mask = token_idx < num_valid_seqs                   # [N]  padding tokens are False
-states_to_set = jnp.where(valid_mask[:, None, None],
-                          new_state_extracted,            # valid: new window
-                          raw_state)                      # padding: write back unchanged
-                                                          # [N, K-1, D]
+    valid_mask = token_idx < num_valid_seqs                   # [N]  padding tokens are False
+    states_to_set = jnp.where(valid_mask[:, None, None],
+                              new_state_extracted,            # valid: new window
+                              raw_state)                      # padding: write back unchanged
+                                                              # [N, K-1, D]
 
-updated_conv_state = conv_state.at[req_state_indices].set(states_to_set)   # [P, K-1, D]  scatter
+    updated_conv_state = conv_state.at[req_state_indices].set(states_to_set)   # [P, K-1, D]  scatter
 
-out = jnp.where(valid_mask[:, None], out, 0.0)            # [N, D]  zero padding rows
+    out = jnp.where(valid_mask[:, None], out, 0.0)            # [N, D]  zero padding rows
 ```
 
 Small example with K = 4: old state `[x₋₃, x₋₂, x₋₁]` + current `x₀` → output uses `[x₋₃, x₋₂, x₋₁, x₀]`, new state `[x₋₂, x₋₁, x₀]`.
@@ -188,6 +206,8 @@ The idea, in 3 steps:
 1. **Convolve everything as if it were one long sequence.** This gives the right answer for every token *except* the first K−1 tokens of each request. Those would wrongly see the previous request's tokens, or zero padding, instead of their own cached state.
 2. **Fix up those first K−1 tokens** of each request using its `conv_state`.
 3. **Build the new conv_state**: the last K−1 inputs of each request.
+
+The function `ragged_conv1d_mixed_prefill` has the same signature as `ragged_conv1d_decode_only`.
 
 ```
 num_tokens = x.shape[0]                                   # N
