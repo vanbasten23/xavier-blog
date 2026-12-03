@@ -298,28 +298,145 @@ updated_conv_state = conv_state.at[state_indices].set(    # [P, K-1, D]
               conv_state[state_indices]))                 # invalid: unchanged
 ```
 
-### A worked example (K = 4)
+### A worked example, with easy numbers
 
-Two requests: **X** has 5 tokens at rows 0–4, and **Y** has 2 tokens at rows 5–6 plus history `[y₋₃, y₋₂, y₋₁]`.
+To keep it tiny, this example uses **K = 3** (each token looks at itself + 2 tokens back), **1 channel**, **all weights = 1**, and **no bias**. Then each output is just **the sum of its 3-token window**. The code works the same with K = 4.
 
 <img
   src="/images/gdn/conv1d_mixed_prefill_example.svg"
   width="860"
 />
 
-*The worked example from the text, step by step.*
+*The whole example in one picture. The steps below go through it slowly.*
 
-- **Step 1 is wrong for Y's first rows.** Row 5 (`Y₀`) is computed from `X₂, X₃, X₄, Y₀`, which mixes in X's tokens.
-- **Step 2 fixes it.** For Y:
-   - `combined = [y₋₃, y₋₂, y₋₁ | Y₀, Y₁, Y₁]`. The last entry is a duplicate, because the gather index is clamped (Y has only 2 tokens).
-   - `b_out[0]` uses `[y₋₃, y₋₂, y₋₁, Y₀]` and is written to row 5 ✓.
-   - `b_out[1]` uses `[y₋₂, y₋₁, Y₀, Y₁]` and is written to row 6 ✓.
-   - `b_out[2]` uses the duplicate and would be wrong, but `scatter_indices = −1` (k=2 ≥ length=2), so it's dropped ✓.
-- **Step 3, the new state for Y** (length 2): `is_from_old_state = [T, F, F]`, `idx_g = [2, 2, 2]`, `safe_idx_x = [4, 5, 6]`. So the new state is `[y₋₁ (old), Y₀, Y₁]` ✓. Row 4 is X's token, but the mask throws it away.
+#### The setup
 
-The same logic covers decode requests inside a mixed batch. Length 1 gives `[old₁, old₂, x₀]`, which is the same slide-by-one as in `decode_only`.
+Two requests are packed into one array `x`:
 
-> **One subtlety to watch (not verified that it can happen):** in both functions, padding entries still scatter "unchanged" state back into the pool (`raw_state` / `conv_state[state_indices]`). If a padding entry's slot index ever equals a valid request's slot, two writes hit the same slot, and JAX doesn't define which one wins, so the valid update could be lost. In `decode_only`, `state_indices[token_idx]` is also clamped when N > S. In practice the caller presumably gives padding entries a dummy slot, but these functions don't check for it.
+```
+Request P: history (from an earlier step) = [10, 20]   new tokens = 1, 2, 3
+Request Q: history (from an earlier step) = [30, 40]   new tokens = 4, 5
+
+x (packed new tokens):   row:  0   1   2   3   4
+                               1   2   3   4   5
+                               └─ P ───┘   └ Q ┘
+query_start_loc = [0, 3, 5]
+conv_state      = P: [10, 20],  Q: [30, 40]      ← the "history"
+```
+
+**The correct answers.** Each token sums its own request's last 3 inputs, reaching into the history when needed:
+
+```
+row 0 (P's 1):  10 + 20 + 1 = 31
+row 1 (P's 2):  20 +  1 + 2 = 23
+row 2 (P's 3):   1 +  2 + 3 =  6
+row 3 (Q's 4):  30 + 40 + 4 = 74
+row 4 (Q's 5):  40 +  4 + 5 = 49
+```
+
+The goal is to get `[31, 23, 6, 74, 49]`.
+
+#### Step 1: `_depthwise_conv1d_loop_and_bias`, the "naive" conv
+
+This step **pretends `x` is one long sequence**. It ignores where requests start and ignores the history. It puts K−1 = 2 zeros in front and slides a window of 3:
+
+```
+padded:   0   0   1   2   3   4   5
+         [─────────]                    row 0:  0+0+1 = 1
+             [─────────]                row 1:  0+1+2 = 3
+                 [─────────]            row 2:  1+2+3 = 6
+                     [─────────]        row 3:  2+3+4 = 9
+                         [─────────]    row 4:  3+4+5 = 12
+```
+
+The loop computes exactly this, in a sneaky way. Instead of sliding one window, it shifts the whole column and adds:
+
+```
+k=0: padded[0:5] = [0, 0, 1, 2, 3]   (each row's input from 2 back)
+k=1: padded[1:6] = [0, 1, 2, 3, 4]   (1 back)
+k=2: padded[2:7] = [1, 2, 3, 4, 5]   (itself)
+                   ─────────────────
+sum (weights=1)  = [1, 3, 6, 9, 12]
+```
+
+Same result. Each column of the 3 shifted copies is one row's window.
+
+#### Which rows came out wrong?
+
+```
+row:        0    1    2    3    4
+naive:      1    3    6    9   12
+correct:   31   23    6   74   49
+            ✗    ✗    ✓    ✗    ✗
+```
+
+- **Row 2 is right.** Its window `[1, 2, 3]` lies entirely inside P's new tokens.
+- **Rows 0 and 1 (P's first 2 tokens) are wrong.** Their windows should reach back into P's history `[10, 20]`, but they got padding zeros instead.
+- **Rows 3 and 4 (Q's first 2 tokens) are wrong.** Their windows should reach into Q's history `[30, 40]`, but they got P's tokens `2, 3` instead.
+
+**Rule:** only the **first K−1 rows of each request** can be wrong, because only they reach back past the start of their request. Everything else is already correct.
+
+#### Step 2: fix the first K−1 rows of each request
+
+For each request, **glue its history in front of its first K−1 new tokens**, then slide the window again:
+
+```
+P:  [10, 20 | 1, 2]
+    [──────────]          10+20+1 = 31  → write to row 0
+        [──────────]      20+1+2  = 23  → write to row 1
+
+Q:  [30, 40 | 4, 5]
+    [──────────]          30+40+4 = 74  → write to row 3
+        [──────────]      40+4+5  = 49  → write to row 4
+```
+
+Overwrite those rows:
+
+```
+row:        0    1    2    3    4
+before:     1    3    6    9   12
+after:     31   23    6   74   49   ✓ all correct
+```
+
+For a **brand-new prompt** (no history), the history is replaced by zeros, `[0, 0 | ...]`, and the same fix-up runs.
+
+#### Step 3: save the new history for next time
+
+Each request's new `conv_state` is **its last K−1 inputs**, so that next step can reach back into them:
+
+```
+P: last 2 of [10, 20, 1, 2, 3] → [2, 3]
+Q: last 2 of [30, 40, 4, 5]    → [4, 5]
+```
+
+**Edge case: a request with fewer than K−1 new tokens.** Say request R has history `[50, 60]` and only 1 new token `7`:
+
+```
+R: last 2 of [50, 60, 7] → [60, 7]
+                            ↑    ↑
+                     from old    from new
+                     history     tokens
+```
+
+That's what `is_from_old_state` is for: it says which slots come from the old history and which from the new tokens.
+
+#### Where each piece lives in the code
+
+| Picture above | Code |
+|---|---|
+| Step 1 naive conv | `out = _depthwise_conv1d_loop_and_bias(x, ...)` |
+| P's first rows = 0, 1; Q's = 3, 4 | `gather_indices` = `[[0, 1], [3, 4]]` (which rows to read from `x`) |
+| Write them back to rows 0, 1 and 3, 4 | `scatter_indices` = `[[0, 1], [3, 4]]` (which rows to overwrite) |
+| P's first new tokens `[1, 2]`, Q's `[4, 5]` | `x_first = x[gather_indices]` |
+| P's history `[10, 20]`, Q's `[30, 40]` (or zeros) | `gathered_state` |
+| `[10, 20 \| 1, 2]` and `[30, 40 \| 4, 5]` | `combined_tokens = concat(gathered_state, x_first)` |
+| Slide the window again: `[31, 23]`, `[74, 49]` | `b_out = lax.conv_general_dilated(...)` |
+| Overwrite rows 0, 1, 3, 4 | `out.at[scatter_indices].set(b_out)` |
+| Last K−1 inputs: `[2, 3]`, `[4, 5]` | `x_tokens = x[safe_idx_x]` |
+| `[60, 7]` mixing old and new | `jnp.where(is_from_old_state, state_tokens, x_tokens)` |
+
+**One more edge case,** for `scatter_indices = -1`. If R has only 1 new token, there's only 1 row to fix, but the code always builds K−1 = 2 windows per request. The second window is garbage, so its scatter index is set to `-1`, which means "don't write this one".
+
 
 ### The 5 steps inside [`_recurrent_gated_delta_rule_step`](https://github.com/vanbasten23/tokamax/blob/42acbdcf6df99ab906fac2d096cb44df91673b7e/tokamax/_src/ops/causal_conv1d_gated_delta_rule/reference.py#L43-L97)
 
